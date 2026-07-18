@@ -24,7 +24,7 @@ public:
     static constexpr const char* kName = "idle_motion";
 
     // Phase 2 — overlay interval used while a face is locked. Longer than
-    // the idle range (4–8 s) so the head only drifts every 12–24 s instead
+    // the idle range (10–18 s) so the head only drifts every 12–24 s instead
     // of every few seconds; preserves the "Dotty is paying attention to
     // you" feel while still giving the gaze occasional life.
     static constexpr uint32_t kTrackingOverlayMinMs = 12000;
@@ -39,10 +39,10 @@ public:
     // idle; LOOKING_AROUND / SLEEPY / SURVEILLANCE shape cadence + amplitude
     // + pitch baseline to match the corresponding mode's feel.
     enum class IdleProfile {
-        NORMAL,         // gentle pans + small offsets, 8–15 s cadence
-        LOOKING_AROUND, // wider curious pans, 6–12 s cadence
+        NORMAL,         // gentle pans + small offsets, 10–18 s cadence
+        LOOKING_AROUND, // wider curious pans, 8–15 s cadence
         SLEEPY,         // rare slow micro-movements, head pitched down
-        SURVEILLANCE,   // wide deliberate scans, 10–20 s cadence
+        SURVEILLANCE,   // wide deliberate scans, 12–24 s cadence
     };
 
     // Empty-room backoff (servo lifespan): once no face has been locked for
@@ -53,12 +53,12 @@ public:
     // _last_tracking_active_ms via setTrackingMode(false) when the face later
     // leaves frame).
     static constexpr uint32_t kEmptyRoomThresholdMs = 120000;  // 2 min
-    static constexpr uint32_t kEmptyRoomMinMs       = 15000;
-    static constexpr uint32_t kEmptyRoomMaxMs       = 30000;
+    static constexpr uint32_t kEmptyRoomMinMs       = 20000;
+    static constexpr uint32_t kEmptyRoomMaxMs       = 45000;
 
     // Defaults match IdleProfile::NORMAL (Phase 3) — slower, gentler than the
     // pre-Phase-3 4–8 s mix that produced the "jerky periodic moves" complaint.
-    IdleMotionModifier(uint32_t interval_min = 8000, uint32_t interval_max = 15000)
+    IdleMotionModifier(uint32_t interval_min = 10000, uint32_t interval_max = 18000)
         : _interval_min(interval_min), _interval_max(interval_max)
     {
         uint32_t now = GetHAL().millis();
@@ -105,7 +105,7 @@ public:
     // Phase 3 — chat-state-driven tunables. face_tracking pushes these on
     // each chat-state transition (via FaceTrackingModifier::setChatProfile).
     // setIntervalRange affects the *tracking-overlay* cadence only — the
-    // full-idle 4–8 s mix stays at constructor defaults so non-locked idle
+    // full-idle cadence stays at constructor defaults so non-locked idle
     // behaviour is unchanged. setAmplitudeScale multiplies the small-
     // observation deltas in perform_tracking_overlay (1.0 = Phase 2 default
     // ±75°/±40°, 0.5 = quarter range).
@@ -153,7 +153,7 @@ public:
         }
 
         // 执行动作 — tracking mode picks the reduced overlay set, idle mode
-        // picks the full four-action mix.
+        // picks the full three-action mix.
         if (_tracking_mode) {
             perform_tracking_overlay(stackchan, now);
         } else {
@@ -182,6 +182,7 @@ private:
     //   yaw/pitch_delta_range  ± deltas for action A (small offset)
     //   gentle_yaw_range  ± yaw target for action B (gentle look)
     //   pitch_baseline_*  pitch target window for actions B + C
+    //   max_*_step        maximum travel allowed in one autonomous command
     //   speed_min/max     servo speed range (100=slow gentle, 300=quick)
     //
     // Servo units are raw ticks: 0.3125° per tick. ±100 = ±31°. Yaw range is
@@ -194,27 +195,28 @@ private:
         int gentle_yaw_range;
         int pitch_baseline_min;
         int pitch_baseline_max;
+        int max_yaw_step;
+        int max_pitch_step;
         int speed_min;
         int speed_max;
     };
 
     static constexpr ProfileParams kProfileNormal = {
-        // 8–15 s cadence, modest deltas, level pitch baseline. Default awake idle.
-        8000, 15000, 100, 50, 200, 100, 350, 80, 180,
+        // Default awake idle: restrained travel and speed for desk use.
+        10000, 18000, 70, 35, 160, 120, 300, 120, 60, 60, 120,
     };
     static constexpr ProfileParams kProfileLookAround = {
-        // 6–12 s cadence, wider yaw, slightly raised pitch baseline (alert).
-        6000, 12000, 200, 80, 350, 150, 400, 100, 220,
+        // Curious but still step-limited; wider targets take several cycles.
+        8000, 15000, 140, 55, 300, 150, 350, 180, 75, 70, 140,
     };
     static constexpr ProfileParams kProfileSleepy = {
         // 30–60 s cadence, tiny deltas, head pitched DOWN (300–450 baseline).
         // Slow speeds for languid feel. Pair with droopy eyelid in Phase 3+.
-        30000, 60000, 50, 30, 80, 300, 450, 50, 100,
+        30000, 60000, 40, 25, 70, 300, 420, 60, 40, 40, 80,
     };
     static constexpr ProfileParams kProfileSurveillance = {
-        // 10–20 s cadence, wide deliberate yaw scans, level pitch baseline.
-        // Slightly slower speeds than NORMAL for the "watching" feel.
-        10000, 20000, 250, 60, 500, 100, 350, 90, 180,
+        // Wide targets are approached in bounded, deliberate steps.
+        12000, 24000, 180, 50, 400, 120, 300, 220, 80, 60, 130,
     };
 
     static constexpr const ProfileParams& paramsFor(IdleProfile p)
@@ -225,6 +227,11 @@ private:
             case IdleProfile::SURVEILLANCE:   return kProfileSurveillance;
             default:                          return kProfileNormal;
         }
+    }
+
+    static int limitAutonomousStep(int current, int target, int max_step)
+    {
+        return uitk::clamp(target, current - max_step, current + max_step);
     }
 
     // Phase 2 — reduced action set for "face locked" mode. Drops the
@@ -258,14 +265,17 @@ private:
             int diff_pitch   = Random::getInstance().getInt(-pitch_range, pitch_range);
             int target_yaw   = uitk::clamp(current.x + diff_yaw, -800, 800);
             int target_pitch = uitk::clamp(current.y + diff_pitch, 0, 600);
-            int speed        = Random::getInstance().getInt(100, 250);
+            int speed        = Random::getInstance().getInt(70, 140);
             motion.moveWithSpeed(target_yaw, target_pitch, speed, "idle_motion_overlay");
         } else {
             // Return-to-center: yaw → 0, gentle pitch shift. Face_tracking
             // will pull back to the locked face on the next detection tick.
+            auto current     = motion.getCurrentAngles();
             int target_pitch = Random::getInstance().getInt(50, 400);
-            int speed        = Random::getInstance().getInt(100, 300);
-            motion.moveWithSpeed(0, target_pitch, speed, "idle_motion_overlay");
+            int target_yaw   = limitAutonomousStep(current.x, 0, 100);
+            target_pitch     = limitAutonomousStep(current.y, target_pitch, 60);
+            int speed        = Random::getInstance().getInt(70, 140);
+            motion.moveWithSpeed(target_yaw, target_pitch, speed, "idle_motion_overlay");
         }
     }
 
@@ -298,6 +308,7 @@ private:
         }
 
         const auto& p = paramsFor(_profile);
+        auto current   = motion.getCurrentAngles();
         int action    = Random::getInstance().getInt(0, 100);
         const char* action_name =
             (action < 60) ? "small_offset" :
@@ -313,11 +324,12 @@ private:
             // Action A: small offset from current — the "fidget" / "subtle
             // life" tick. Most common because it never leaves the user's
             // peripheral; reads as breathing rather than reacting.
-            auto current     = motion.getCurrentAngles();
             int diff_yaw     = Random::getInstance().getInt(-p.yaw_delta_range, p.yaw_delta_range);
             int diff_pitch   = Random::getInstance().getInt(-p.pitch_delta_range, p.pitch_delta_range);
             int target_yaw   = uitk::clamp(current.x + diff_yaw, -800, 800);
             int target_pitch = uitk::clamp(current.y + diff_pitch, 0, 600);
+            target_yaw       = limitAutonomousStep(current.x, target_yaw, p.max_yaw_step);
+            target_pitch     = limitAutonomousStep(current.y, target_pitch, p.max_pitch_step);
             int speed        = Random::getInstance().getInt(p.speed_min, p.speed_max);
             motion.moveWithSpeed(target_yaw, target_pitch, speed, "idle_motion_small_offset");
         } else if (action < 85) {
@@ -327,15 +339,19 @@ private:
             // attentive level head.
             int target_yaw   = Random::getInstance().getInt(-p.gentle_yaw_range, p.gentle_yaw_range);
             int target_pitch = Random::getInstance().getInt(p.pitch_baseline_min, p.pitch_baseline_max);
+            target_yaw       = limitAutonomousStep(current.x, target_yaw, p.max_yaw_step);
+            target_pitch     = limitAutonomousStep(current.y, target_pitch, p.max_pitch_step);
             int speed        = Random::getInstance().getInt(p.speed_min, p.speed_max);
             motion.moveWithSpeed(target_yaw, target_pitch, speed, "idle_motion_gentle_look");
         } else {
             // Action C: return to centre. Yaw to 0, pitch to baseline. Resets
             // accumulated drift so Dotty doesn't end up locked in one quadrant
             // after enough small-offset ticks.
+            int target_yaw   = limitAutonomousStep(current.x, 0, p.max_yaw_step);
             int target_pitch = Random::getInstance().getInt(p.pitch_baseline_min, p.pitch_baseline_max);
+            target_pitch     = limitAutonomousStep(current.y, target_pitch, p.max_pitch_step);
             int speed        = Random::getInstance().getInt(p.speed_min, p.speed_max);
-            motion.moveWithSpeed(0, target_pitch, speed, "idle_motion_return_center");
+            motion.moveWithSpeed(target_yaw, target_pitch, speed, "idle_motion_return_center");
         }
     }
 
