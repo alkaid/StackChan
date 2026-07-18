@@ -3,6 +3,18 @@ import subprocess
 import json
 
 
+def local_ref_exists(path, ref):
+    """Return whether a pinned commit or tag is already available locally."""
+    if not ref:
+        return False
+    result = subprocess.run(
+        ["git", "-C", path, "rev-parse", "--verify", f"{ref}^{{commit}}"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return result.returncode == 0
+
+
 def clone_or_update_repo(
     repo_url, path, ref=None, with_submodules=False, patch_path=None
 ):
@@ -10,7 +22,10 @@ def clone_or_update_repo(
 
     if not os.path.exists(path):
         subprocess.run(["git", "clone", repo_url, path], check=True)
-    else:
+    elif not local_ref_exists(path, ref):
+        # Every dependency in repos.json is pinned. Avoid a network fetch when
+        # that exact ref is already present so cached firmware builds work
+        # offline; fetch only when the requested ref is genuinely missing.
         subprocess.run(["git", "-C", path, "fetch"], check=True)
 
     if ref:
@@ -29,15 +44,35 @@ def clone_or_update_repo(
             if os.path.isabs(patch_path)
             else os.path.join(os.getcwd(), patch_path)
         )
-        # 使用 git apply --check 先检测补丁是否能应用，避免报错
+        # Distinguish an already-applied patch from a real source conflict.
         check_result = subprocess.run(
-            ["git", "-C", path, "apply", "--check", patch_full_path]
+            ["git", "-C", path, "apply", "--check", patch_full_path],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         )
         if check_result.returncode == 0:
             subprocess.run(["git", "-C", path, "apply", patch_full_path], check=True)
             print(f"Applied patch {patch_path} to {path}")
         else:
-            print(f"Patch {patch_path} cannot be applied cleanly to {path}, skipped.")
+            reverse_result = subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    path,
+                    "apply",
+                    "--reverse",
+                    "--check",
+                    patch_full_path,
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            if reverse_result.returncode == 0:
+                print(f"Patch {patch_path} is already applied to {path}")
+            else:
+                raise RuntimeError(
+                    f"Patch {patch_path} conflicts with source at {path}"
+                )
 
 
 def fetch_dependencies():
