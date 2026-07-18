@@ -3,6 +3,7 @@
 #include <esp_log.h>
 #include <driver/i2c_master.h>
 #include <driver/i2s_tdm.h>
+#include <utility>
 
 #define TAG "CoreS3AudioCodec"
 
@@ -11,7 +12,8 @@ CoreS3AudioCodec::CoreS3AudioCodec(void* i2c_master_handle, int input_sample_rat
     uint8_t aw88298_addr, uint8_t es7210_addr, bool input_reference) {
     duplex_ = true; // 是否双工
     input_reference_ = input_reference; // 是否使用参考输入，实现回声消除
-    input_channels_ = input_reference_ ? 2 : 1; // 输入通道数
+    // Logical stream consumed by the AFE: microphone + optional AEC reference.
+    input_channels_ = 2;
     input_sample_rate_ = input_sample_rate;
     output_sample_rate_ = output_sample_rate;
     input_gain_ = 30;
@@ -64,7 +66,11 @@ CoreS3AudioCodec::CoreS3AudioCodec(void* i2c_master_handle, int input_sample_rat
 
     es7210_codec_cfg_t es7210_cfg = {};
     es7210_cfg.ctrl_if = in_ctrl_if_;
-    es7210_cfg.mic_selected = ES7210_SEL_MIC1 | ES7210_SEL_MIC2 | ES7210_SEL_MIC3;
+    es7210_cfg.mic_selected = ES7210_SEL_MIC1 | ES7210_SEL_MIC2;
+    if (input_reference_) {
+        // CoreS3 schematic: MIC3 is the speaker feedback used for AEC.
+        es7210_cfg.mic_selected |= ES7210_SEL_MIC3;
+    }
     in_codec_if_ = es7210_codec_new(&es7210_cfg);
     assert(in_codec_if_ != NULL);
 
@@ -187,6 +193,11 @@ void CoreS3AudioCodec::SetOutputVolume(int volume) {
     AudioCodec::SetOutputVolume(volume);
 }
 
+void CoreS3AudioCodec::OnMicrophoneFrame(
+    std::function<void(const std::vector<int16_t>&)> callback) {
+    microphone_frame_callback_ = std::move(callback);
+}
+
 void CoreS3AudioCodec::EnableInput(bool enable) {
     if (enable == input_enabled_) {
         return;
@@ -194,16 +205,23 @@ void CoreS3AudioCodec::EnableInput(bool enable) {
     if (enable) {
         esp_codec_dev_sample_info_t fs = {
             .bits_per_sample = 16,
-            .channel = 2,
-            .channel_mask = ESP_CODEC_DEV_MAKE_CHANNEL_MASK(0),
+            .channel = static_cast<uint8_t>(input_reference_ ? 4 : 2),
+            .channel_mask = 0,
             .sample_rate = (uint32_t)output_sample_rate_,
             .mclk_multiple = 0,
         };
-        if (input_reference_) {
-            fs.channel_mask |= ESP_CODEC_DEV_MAKE_CHANNEL_MASK(1);
+        for (int i = 0; i < fs.channel; ++i) {
+            fs.channel_mask |= ESP_CODEC_DEV_MAKE_CHANNEL_MASK(i);
         }
         ESP_ERROR_CHECK(esp_codec_dev_open(input_dev_, &fs));
-        ESP_ERROR_CHECK(esp_codec_dev_set_in_channel_gain(input_dev_, ESP_CODEC_DEV_MAKE_CHANNEL_MASK(0), input_gain_));
+        uint16_t active_inputs =
+            ESP_CODEC_DEV_MAKE_CHANNEL_MASK(0) |
+            ESP_CODEC_DEV_MAKE_CHANNEL_MASK(1);
+        if (input_reference_) {
+            active_inputs |= ESP_CODEC_DEV_MAKE_CHANNEL_MASK(2);
+        }
+        ESP_ERROR_CHECK(esp_codec_dev_set_in_channel_gain(
+            input_dev_, active_inputs, input_gain_));
     } else {
         ESP_ERROR_CHECK(esp_codec_dev_close(input_dev_));
     }
@@ -232,8 +250,57 @@ void CoreS3AudioCodec::EnableOutput(bool enable) {
 }
 
 int CoreS3AudioCodec::Read(int16_t* dest, int samples) {
-    if (input_enabled_) {
-        ESP_ERROR_CHECK_WITHOUT_ABORT(esp_codec_dev_read(input_dev_, (void*)dest, samples * sizeof(int16_t)));
+    if (!input_enabled_) {
+        return samples;
+    }
+
+    if (!input_reference_) {
+        int result = esp_codec_dev_read(
+            input_dev_, static_cast<void*>(dest), samples * sizeof(int16_t));
+        ESP_ERROR_CHECK_WITHOUT_ABORT(result);
+        if (result != ESP_CODEC_DEV_OK) {
+            return 0;
+        }
+        if (microphone_frame_callback_) {
+            microphone_buffer_.assign(dest, dest + samples);
+            microphone_frame_callback_(microphone_buffer_);
+        }
+        return samples;
+    }
+
+    if ((samples % input_channels_) != 0) {
+        ESP_LOGE(TAG, "Invalid logical input sample count: %d", samples);
+        return 0;
+    }
+
+    const size_t frames = samples / input_channels_;
+    raw_input_buffer_.resize(frames * 4);
+    int result = esp_codec_dev_read(
+        input_dev_,
+        static_cast<void*>(raw_input_buffer_.data()),
+        raw_input_buffer_.size() * sizeof(int16_t));
+    ESP_ERROR_CHECK_WITHOUT_ABORT(result);
+    if (result != ESP_CODEC_DEV_OK) {
+        return 0;
+    }
+
+    microphone_buffer_.resize(frames * 2);
+    for (size_t frame = 0; frame < frames; ++frame) {
+        const size_t raw = frame * 4;
+        const size_t out = frame * input_channels_;
+        const size_t mic = frame * 2;
+
+        // ES7210 TDM-I2S order: MIC1, MIC3, MIC2, MIC4.
+        // CoreS3 wires MIC3 to speaker feedback, so keep [MIC1, MIC3]
+        // for the AFE's [microphone, reference] contract and separately
+        // expose [MIC1, MIC2] to the sound localizer.
+        dest[out + 0] = raw_input_buffer_[raw + 0];
+        dest[out + 1] = raw_input_buffer_[raw + 1];
+        microphone_buffer_[mic + 0] = raw_input_buffer_[raw + 0];
+        microphone_buffer_[mic + 1] = raw_input_buffer_[raw + 2];
+    }
+    if (microphone_frame_callback_) {
+        microphone_frame_callback_(microphone_buffer_);
     }
     return samples;
 }

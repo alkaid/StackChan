@@ -5,6 +5,8 @@
 
 #include <esp_codec_dev.h>
 #include <esp_codec_dev_defaults.h>
+#include <functional>
+#include <vector>
 
 class CoreS3AudioCodec : public AudioCodec {
 private:
@@ -17,6 +19,9 @@ private:
 
     esp_codec_dev_handle_t output_dev_ = nullptr;
     esp_codec_dev_handle_t input_dev_ = nullptr;
+    std::vector<int16_t> raw_input_buffer_;
+    std::vector<int16_t> microphone_buffer_;
+    std::function<void(const std::vector<int16_t>&)> microphone_frame_callback_;
 
     void CreateDuplexChannels(gpio_num_t mclk, gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout, gpio_num_t din);
 
@@ -32,6 +37,8 @@ public:
     virtual void SetOutputVolume(int volume) override;
     virtual void EnableInput(bool enable) override;
     virtual void EnableOutput(bool enable) override;
+    void OnMicrophoneFrame(
+        std::function<void(const std::vector<int16_t>&)> callback);
 };
 
 #endif // _BOX_AUDIO_CODEC_H

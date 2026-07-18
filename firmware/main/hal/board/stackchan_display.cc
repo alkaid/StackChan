@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: MIT
  */
 #include "stackchan_display.h"
+#include "cores3_audio_codec.h"
+#include "wifi_board.h"
 #include <esp_log.h>
 #include <esp_err.h>
 #include <esp_lvgl_port.h>
@@ -751,10 +753,18 @@ void StackChanAvatarDisplay::SetStatus(const char* status)
         static bool s_sound_localizer_registered = false;
         if (!s_sound_localizer_registered) {
             s_sound_localizer_registered = true;
-            Application::GetInstance().GetAudioService().OnStereoFrame(
-                [](const std::vector<int16_t>& lr) {
-                    stackchan::SoundLocalizer::Instance().OnStereoFrame(lr);
-                });
+            auto* audio_codec = static_cast<CoreS3AudioCodec*>(
+                Board::GetInstance().GetAudioCodec());
+            auto localize = [](const std::vector<int16_t>& microphones) {
+                stackchan::SoundLocalizer::Instance().OnStereoFrame(
+                    microphones);
+            };
+            if (audio_codec->input_reference()) {
+                audio_codec->OnMicrophoneFrame(localize);
+            } else {
+                Application::GetInstance().GetAudioService().OnStereoFrame(
+                    localize);
+            }
         }
     } else {
         // Phase 3: face_tracking + idle_motion are NOT removed here —

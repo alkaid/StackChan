@@ -572,14 +572,15 @@ index 350ac58..ab2912d 100644
  }
  
  void AudioService::Stop() {
-@@ -270,6 +271,12 @@ void AudioService::AudioInputTask() {
+@@ -270,6 +271,13 @@ void AudioService::AudioInputTask() {
              int samples = 160; // 10ms
              std::vector<int16_t> data;
              if (ReadAudioData(data, 16000, samples)) {
-+                // Dotty: ambient sound localizer hook. Fires before mono
-+                // downmix so subscribers see raw interleaved L/R frames.
-+                // Cheap (zero-cost when no callback registered).
-+                if (stereo_frame_callback_ && codec_->input_channels() == 2) {
++                // Dotty: ambient sound localizer hook for codecs whose two
++                // logical inputs are both physical microphones. Reference-
++                // enabled codecs expose their physical mics separately.
++                if (stereo_frame_callback_ && codec_->input_channels() == 2 &&
++                    !codec_->input_reference()) {
 +                    stereo_frame_callback_(data);
 +                }
                  if (bits & AS_EVENT_WAKE_WORD_RUNNING) {
