@@ -37,6 +37,22 @@ class TestCoreS3AudioChannels(unittest.TestCase):
         )[1].split("@@", 1)[0]
         self.assertIn("!codec_->input_reference()", callback_hunk)
 
+    def test_reference_capture_keeps_speaker_on_shared_64_bit_frame(self):
+        # Four 16-bit RX slots force the shared CoreS3 BCLK to 64 bits per
+        # frame. AW88298 must therefore be opened for 32-bit stereo slots,
+        # with the decoder's 16-bit mono PCM left-aligned into int32 samples.
+        self.assertIn(
+            ".bits_per_sample = static_cast<uint8_t>(input_reference_ ? 32 : 16)",
+            CODEC,
+        )
+        self.assertIn("std::vector<int32_t> output_buffer_", CODEC_HEADER)
+        self.assertIn("output_buffer_.resize(samples)", CODEC)
+        self.assertIn(
+            "static_cast<int32_t>(data[i]) * (1 << 16)",
+            CODEC,
+        )
+        self.assertIn("output_buffer_.data()", CODEC)
+
 
 if __name__ == "__main__":
     unittest.main()

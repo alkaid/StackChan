@@ -5,6 +5,7 @@
 
 #include <esp_codec_dev.h>
 #include <esp_codec_dev_defaults.h>
+#include <cstdint>
 #include <functional>
 #include <vector>
 
@@ -21,6 +22,7 @@ private:
     esp_codec_dev_handle_t input_dev_ = nullptr;
     std::vector<int16_t> raw_input_buffer_;
     std::vector<int16_t> microphone_buffer_;
+    std::vector<int32_t> output_buffer_;
     std::function<void(const std::vector<int16_t>&)> microphone_frame_callback_;
 
     void CreateDuplexChannels(gpio_num_t mclk, gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout, gpio_num_t din);

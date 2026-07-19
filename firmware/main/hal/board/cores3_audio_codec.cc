@@ -233,9 +233,11 @@ void CoreS3AudioCodec::EnableOutput(bool enable) {
         return;
     }
     if (enable) {
-        // Play 16bit 1 channel
+        // Four 16-bit RX slots put the shared BCLK at 64 bits per frame.
+        // Configure AW88298 for matching 32-bit stereo slots; Write() expands
+        // the decoder's mono int16 samples to left-aligned int32 samples.
         esp_codec_dev_sample_info_t fs = {
-            .bits_per_sample = 16,
+            .bits_per_sample = static_cast<uint8_t>(input_reference_ ? 32 : 16),
             .channel = 1,
             .channel_mask = 0,
             .sample_rate = (uint32_t)output_sample_rate_,
@@ -306,8 +308,27 @@ int CoreS3AudioCodec::Read(int16_t* dest, int samples) {
 }
 
 int CoreS3AudioCodec::Write(const int16_t* data, int samples) {
-    if (output_enabled_) {
-        ESP_ERROR_CHECK_WITHOUT_ABORT(esp_codec_dev_write(output_dev_, (void*)data, samples * sizeof(int16_t)));
+    if (!output_enabled_) {
+        return samples;
+    }
+
+    int result;
+    if (input_reference_) {
+        output_buffer_.resize(samples);
+        for (int i = 0; i < samples; ++i) {
+            output_buffer_[i] = static_cast<int32_t>(data[i]) * (1 << 16);
+        }
+        result = esp_codec_dev_write(
+            output_dev_,
+            static_cast<void*>(output_buffer_.data()),
+            output_buffer_.size() * sizeof(int32_t));
+    } else {
+        result = esp_codec_dev_write(
+            output_dev_, const_cast<int16_t*>(data), samples * sizeof(int16_t));
+    }
+    ESP_ERROR_CHECK_WITHOUT_ABORT(result);
+    if (result != ESP_CODEC_DEV_OK) {
+        return 0;
     }
     return samples;
 }
