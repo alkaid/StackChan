@@ -21,6 +21,14 @@ class TestWakeWordOpenChannel(unittest.TestCase):
         )
 
 
+class TestTtsPlaybackState(unittest.TestCase):
+    def test_patch_keeps_upstream_speaking_transition_at_tts_start(self):
+        self.assertNotIn(
+            "-                    SetDeviceState(kDeviceStateSpeaking);",
+            XIAOZHI_PATCH,
+        )
+
+
 class TestOtaConfiguration(unittest.TestCase):
     def test_ota_origin_is_injected_from_deployment_environment(self):
         self.assertIn("$ENV{XIAOZHI_PUBLIC_OTA_BASE_URL}", CMAKE)

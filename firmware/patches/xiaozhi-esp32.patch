@@ -60,14 +60,6 @@ index d69d43d..652f4db 100644
      });
      
      protocol_->OnAudioChannelClosed([this, &board]() {
-@@ -526,7 +557,6 @@ void Application::InitializeProtocol() {
-             if (strcmp(state->valuestring, "start") == 0) {
-                 Schedule([this]() {
-                     aborted_ = false;
--                    SetDeviceState(kDeviceStateSpeaking);
-                 });
-             } else if (strcmp(state->valuestring, "stop") == 0) {
-                 Schedule([this]() {
 @@ -542,7 +572,10 @@ void Application::InitializeProtocol() {
                  auto text = cJSON_GetObjectItem(root, "text");
                  if (cJSON_IsString(text)) {
