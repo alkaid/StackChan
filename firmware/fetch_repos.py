@@ -46,12 +46,30 @@ def clone_or_update_repo(
         )
         # Distinguish an already-applied patch from a real source conflict.
         check_result = subprocess.run(
-            ["git", "-C", path, "apply", "--check", patch_full_path],
+            [
+                "git",
+                "-C",
+                path,
+                "apply",
+                "--check",
+                "--ignore-space-change",
+                patch_full_path,
+            ],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
         if check_result.returncode == 0:
-            subprocess.run(["git", "-C", path, "apply", patch_full_path], check=True)
+            subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    path,
+                    "apply",
+                    "--ignore-space-change",
+                    patch_full_path,
+                ],
+                check=True,
+            )
             print(f"Applied patch {patch_path} to {path}")
         else:
             reverse_result = subprocess.run(
@@ -62,6 +80,7 @@ def clone_or_update_repo(
                     "apply",
                     "--reverse",
                     "--check",
+                    "--ignore-space-change",
                     patch_full_path,
                 ],
                 stdout=subprocess.DEVNULL,
